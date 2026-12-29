@@ -56,6 +56,28 @@ pub const DEFAULT_ANISETTE_URL: &str = "https://ani.f1sh.me/";
 
 pub const DEFAULT_ANISETTE_URL_V3: &str = "https://ani.jkcoxson.com";
 
+/// The Mac every request to Apple comes from. Apple ties an anisette machine to
+/// the client that provisioned it and refuses a sign-in from another one with
+/// -29004 "possible environment mismatch" (since 2026-12-21), so provisioning
+/// and sign-in both use these. The OS is named "Mac OS X": Apple's edge answers
+/// HTTP 503 to any client info naming "macOS".
+pub const CLIENT_INFO: &str =
+    "<MacBookPro17,1> <Mac OS X;27.2.1;26B131> <com.apple.AuthKit/1 (com.apple.akd/1.0)>";
+pub const CLIENT_USER_AGENT: &str = "akd/1.0 CFNetwork/3896.200.61 Darwin/27.2.0";
+pub const CLIENT_SERIAL: &str = "C02000000000";
+
+/// The app the sign-in is for, and the Mac's serial. Since 2026-12-25 Apple
+/// refuses a password login that names no app, with -20970 "Your account
+/// information was entered incorrectly" whatever the password.
+pub const CLIENT_APP_NAME: &str = "Xcode";
+pub const CLIENT_HEADERS: &[(&str, &str)] = &[
+    ("X-Apple-Client-App-Name", CLIENT_APP_NAME),
+    ("X-Apple-I-Client-Bundle-Id", "com.apple.dt.Xcode"),
+    ("X-Apple-App-Info", "com.apple.gs.xcode.auth"),
+    ("X-Xcode-Version", "27.0 (27A5218g)"),
+    ("X-Apple-I-SRL-NO", CLIENT_SERIAL),
+];
+
 #[derive(Clone, Debug)]
 pub struct AnisetteConfiguration {
     anisette_url: String,
@@ -76,7 +98,7 @@ impl AnisetteConfiguration {
             anisette_url: DEFAULT_ANISETTE_URL.to_string(),
             anisette_url_v3: DEFAULT_ANISETTE_URL_V3.to_string(),
             configuration_path: PathBuf::new(),
-            macos_serial: "0".to_string(),
+            macos_serial: CLIENT_SERIAL.to_string(),
         }
     }
 

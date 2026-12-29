@@ -1,5 +1,5 @@
 use crate::Error;
-use omnisette::{obf, AnisetteConfiguration, AnisetteHeaders};
+use omnisette::{obf, AnisetteConfiguration, AnisetteHeaders, CLIENT_APP_NAME};
 use std::{collections::HashMap, time::SystemTime};
 
 #[derive(Debug, Clone)]
@@ -94,6 +94,14 @@ impl AnisetteData {
                 obf!("X-Xcode-Version").to_string(),
                 obf!("11.2 (11B41)").to_string(),
             );
+            headers.insert(
+                obf!("X-Apple-Client-App-Name").to_string(),
+                CLIENT_APP_NAME.to_string(),
+            );
+            headers.insert(
+                obf!("X-Apple-I-Client-Bundle-Id").to_string(),
+                obf!("com.apple.dt.Xcode").to_string(),
+            );
         }
 
         if cpd {
@@ -103,6 +111,7 @@ impl AnisetteData {
             headers.insert(obf!("pbe").to_string(), obf!("false").to_string());
             headers.insert(obf!("prkgen").to_string(), obf!("true").to_string());
             headers.insert(obf!("svct").to_string(), obf!("iCloud").to_string());
+            headers.insert(obf!("capp").to_string(), CLIENT_APP_NAME.to_string());
         }
 
         headers
@@ -126,5 +135,35 @@ impl AnisetteData {
             .find(|(name, _)| name.eq_ignore_ascii_case(header))
             .map(|(_, value)| value)
             .ok_or(Error::Parse)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn data() -> AnisetteData {
+        AnisetteData {
+            base_headers: HashMap::from([(
+                "X-Mme-Client-Info".to_string(),
+                "<MacBookAir10,1> <Mac OS X;27.3;26C5035r> <com.apple.AuthKit/1 (com.apple.akd/1.0)>"
+                    .to_string(),
+            )]),
+            generated_at: SystemTime::now(),
+            config: AnisetteConfiguration::new(),
+        }
+    }
+
+    #[test]
+    fn login_data_names_the_app() {
+        let cpd = data().to_plist(true, false, false);
+        assert_eq!(cpd.get("capp").and_then(|v| v.as_string()), Some("Xcode"));
+    }
+
+    #[test]
+    fn app_headers_name_the_app() {
+        let headers = data().generate_headers(false, true, true);
+        assert_eq!(headers["X-Apple-Client-App-Name"], "Xcode");
+        assert_eq!(headers["X-Apple-I-Client-Bundle-Id"], "com.apple.dt.Xcode");
     }
 }

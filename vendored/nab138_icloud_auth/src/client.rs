@@ -90,6 +90,13 @@ pub struct AuthTokenRequest {
     request: AuthTokenRequestBody,
 }
 
+/// Sends the identity the anisette machine was provisioned with.
+fn insert_app_identity(headers: &mut HeaderMap) {
+    for (name, value) in omnisette::CLIENT_HEADERS {
+        headers.insert(*name, HeaderValue::from_static(value));
+    }
+}
+
 // AppTokenRetry is the backoff policy for the GrandSlam app-token fetch. Apple's
 // edge returns HTTP 503 pages for that request in intermittent bursts; this
 // retries in place (2s doubling to a 30s cap) until a wall-clock budget elapses.
@@ -328,14 +335,14 @@ impl AppleAccount {
             gsa_headers.insert("Accept", HeaderValue::from_str("*/*").unwrap());
             gsa_headers.insert(
                 "User-Agent",
-                // Matches the Android client info (see nab138_omnisette).
-                HeaderValue::from_str("akd/1.0 CFNetwork/808.1.4").unwrap(),
+                HeaderValue::from_static(omnisette::CLIENT_USER_AGENT),
             );
             gsa_headers.insert(
                 HeaderName::from_str(&obf!("X-MMe-Client-Info")).unwrap(),
                 HeaderValue::from_str(&valid_anisette.get_header(obf!("x-mme-client-info"))?)
                     .unwrap(),
             );
+            insert_app_identity(&mut gsa_headers);
 
             let packet = AuthTokenRequest {
                 header: RequestHeader {
@@ -592,7 +599,7 @@ impl AppleAccount {
         let a: Vec<u8> = (0..32).map(|_| rand::random::<u8>()).collect();
         let a_pub = srp_client.compute_public_ephemeral(&a);
 
-        let valid_anisette = self.get_anisette().await;
+        let mut valid_anisette = self.get_anisette().await;
 
         let mut gsa_headers = HeaderMap::new();
         gsa_headers.insert(
@@ -602,13 +609,13 @@ impl AppleAccount {
         gsa_headers.insert("Accept", HeaderValue::from_str("*/*").unwrap());
         gsa_headers.insert(
             "User-Agent",
-            // Matches the Android client info (see nab138_omnisette).
-            HeaderValue::from_str(obf!("akd/1.0 CFNetwork/808.1.4")).unwrap(),
+            HeaderValue::from_static(omnisette::CLIENT_USER_AGENT),
         );
         gsa_headers.insert(
             HeaderName::from_str(&obf!("X-MMe-Client-Info")).unwrap(),
             HeaderValue::from_str(&valid_anisette.get_header(obf!("x-mme-client-info"))?).unwrap(),
         );
+        insert_app_identity(&mut gsa_headers);
 
         let header = RequestHeader {
             version: "1.0.1".to_string(),
@@ -651,6 +658,7 @@ impl AppleAccount {
             // Every later request (the proof, the 2FA calls) must carry the
             // resynced data too: the cached data is what Apple just refused.
             *self.anisette.lock().await = fresh.clone();
+            valid_anisette = fresh.clone();
             let packet = InitRequest {
                 header: header.clone(),
                 request: InitRequestBody {
@@ -1027,11 +1035,10 @@ impl AppleAccount {
             HeaderName::from_str(&obf!("X-Xcode-Version")).unwrap(),
             HeaderValue::from_str(obf!("27.0 (27A5218g)")).unwrap(),
         );
-        // The same agent as the login (the anisette server's), as upstream
-        // isideload sends: "Xcode" no longer matches the Windows identity.
+        // The same agent as the login.
         headers.insert(
             "User-Agent",
-            HeaderValue::from_str(obf!("akd/1.0 CFNetwork/808.1.4")).unwrap(),
+            HeaderValue::from_static(omnisette::CLIENT_USER_AGENT),
         );
         headers.insert("Accept-Language", HeaderValue::from_str("en-us").unwrap());
         headers.append(

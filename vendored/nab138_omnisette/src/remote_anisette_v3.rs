@@ -17,7 +17,10 @@ use std::fmt::Write;
 use tokio_tungstenite::{connect_async, tungstenite::Message};
 use uuid::Uuid;
 
-use crate::{anisette_headers_provider::AnisetteHeadersProvider, obf, AnisetteError};
+use crate::{
+    anisette_headers_provider::AnisetteHeadersProvider, obf, AnisetteError, CLIENT_HEADERS,
+    CLIENT_INFO, CLIENT_USER_AGENT,
+};
 
 fn plist_to_string<T: serde::Serialize>(value: &T) -> Result<String, plist::Error> {
     plist_to_buf(value).map(|val| String::from_utf8(val).unwrap())
@@ -76,7 +79,6 @@ fn base64_decode(data: &str) -> Vec<u8> {
     general_purpose::STANDARD.decode(data.trim()).unwrap()
 }
 
-#[derive(Deserialize)]
 struct AnisetteClientInfo {
     client_info: String,
     user_agent: String,
@@ -192,35 +194,11 @@ fn make_reqwest() -> Result<Client, AnisetteError> {
 
 impl AnisetteClient {
     pub async fn new(url: String) -> Result<AnisetteClient, AnisetteError> {
-        // Apple keeps blocking identities (macOS with -80045 on 2026-10-12,
-        // the hard-coded Android one with an HTTP 503 on 2026-10-14), so take
-        // the one the anisette server emulates, as upstream isideload 0.4.6
-        // does. The anisette data must match it anyway.
-        let client_info = make_reqwest()?
-            .get(format!("{}/v3/client_info", url))
-            .send()
-            .await?
-            .error_for_status()?
-            .json::<AnisetteClientInfo>()
-            .await?;
-        // The Mac servers all report macOS 10.12.6, which Apple refuses for
-        // some accounts with -23782 "A Mac with macOS version 10.13 or later
-        // is required" (since 2026-10-24). Report a current Mac instead, as
-        // upstream iloader 2.4.1 does until the servers catch up. Windows
-        // and Android identities go out as reported. The OS is named "Mac OS
-        // X", as macOS's own frameworks still do: since 2026-11-19 Apple's
-        // edge answers HTTP 503 to any client info naming "macOS". The pair is
-        // the one verified end to end in upstream iloader #1203 (2026-11-21).
-        let client_info = if client_info.client_info.contains("<Mac OS X;") {
-            AnisetteClientInfo {
-                client_info: obf!(
-                    "<MacBookAir10,1> <Mac OS X;27.3;26C5035r> <com.apple.AuthKit/1 (com.apple.akd/1.0)>"
-                )
-                .to_string(),
-                user_agent: obf!("akd/1.0 CFNetwork/3896.300.31 Darwin/27.3.0").to_string(),
-            }
-        } else {
-            client_info
+        // The servers' own client info is not used: some report a macOS too old
+        // for Apple (-23782), others a name its edge blocks (HTTP 503).
+        let client_info = AnisetteClientInfo {
+            client_info: CLIENT_INFO.to_string(),
+            user_agent: CLIENT_USER_AGENT.to_string(),
         };
         Ok(AnisetteClient { client_info, url })
     }
@@ -233,16 +211,9 @@ impl AnisetteClient {
     fn state_file(&self) -> String {
         use sha2::{Digest, Sha256};
         let info = &self.client_info;
-        let platform = if info.client_info.contains("<Windows;") {
-            "windows"
-        } else if info.client_info.contains("<Android;") {
-            "android"
-        } else {
-            "macos"
-        };
         let sum = Sha256::digest(format!("{}\n{}", info.client_info, info.user_agent).as_bytes());
         let id: String = sum[..4].iter().map(|b| format!("{:02x}", b)).collect();
-        format!("{}_state_{}.plist", platform, id)
+        format!("macos_state_{}.plist", id)
     }
 
     fn build_apple_request(
@@ -251,6 +222,9 @@ impl AnisetteClient {
         builder: RequestBuilder,
     ) -> RequestBuilder {
         let dt: DateTime<Utc> = Utc::now().round_subsecs(0);
+        let builder = CLIENT_HEADERS
+            .iter()
+            .fold(builder, |builder, (name, value)| builder.header(*name, *value));
 
         builder
             .header(obf!("X-Mme-Client-Info"), &self.client_info.client_info)
@@ -620,6 +594,31 @@ mod tests {
     use crate::remote_anisette_v3::RemoteAnisetteProviderV3;
     use crate::{AnisetteError, DEFAULT_ANISETTE_URL_V3};
     use log::info;
+
+    #[test]
+    fn provisioning_sends_the_sign_in_identity() {
+        use super::{make_reqwest, AnisetteClient, AnisetteClientInfo, AnisetteState};
+        use crate::{CLIENT_HEADERS, CLIENT_INFO, CLIENT_USER_AGENT};
+        let client = AnisetteClient {
+            client_info: AnisetteClientInfo {
+                client_info: CLIENT_INFO.to_string(),
+                user_agent: CLIENT_USER_AGENT.to_string(),
+            },
+            url: String::new(),
+        };
+        let request = client
+            .build_apple_request(
+                &AnisetteState::new(),
+                make_reqwest().unwrap().get("https://gsa.apple.com/"),
+            )
+            .build()
+            .unwrap();
+        assert_eq!(request.headers()["X-Mme-Client-Info"], CLIENT_INFO);
+        assert_eq!(request.headers()["User-Agent"], CLIENT_USER_AGENT);
+        for (name, value) in CLIENT_HEADERS {
+            assert_eq!(request.headers()[*name], *value);
+        }
+    }
 
     #[tokio::test]
     async fn fetch_anisette_remote_v3() -> Result<(), AnisetteError> {
